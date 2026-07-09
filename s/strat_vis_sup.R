@@ -8,8 +8,22 @@ library(marmap)
 source("./gamfunc.R")
 
 # ======================================================================
-# 1. Prepare Plotting Data
+# 1. Load and Prepare Plotting Data
 # ======================================================================
+dat_split <- read.csv("../data/raw/dataset_split_2226.csv")
+
+if(!"transect_group" %in% names(dat_split)) {
+  dat_split <- dat_split %>% 
+    mutate(transect_group = sub("_block_.*", "", transect_block_id))
+}
+
+if(!"transect_position" %in% names(dat_split)) {
+  dat_split <- dat_split %>%
+    group_by(transect_group) %>%
+    mutate(transect_position = row_number() - 1) %>%
+    ungroup()
+}
+
 dat_plot <- dat_split %>%
   mutate(
     split_stage = case_when(
@@ -25,12 +39,17 @@ dat_plot <- dat_split %>%
 
 # --- Define a Common Theme ---
 my_theme <- theme(
-  plot.title = element_text(hjust = 0.5, margin = margin(b = 5)), 
+  plot.title = element_text(hjust = 0.5, margin = margin(b = 13), size = 21), 
   panel.border = element_rect(color = "black", fill = NA, linewidth = 0.5), 
   strip.background = element_rect(color = "black", fill = "grey90", linewidth = 0.5), 
-  plot.tag = element_text(size = 16, face = "bold"),
-  # This aggressively trims the default white space around every plot:
-  plot.margin = margin(t = 2, r = 5, b = 2, l = 2) 
+  
+  plot.tag = element_text(size = 21, face = "plain"),
+  
+  # c(x, y) coordinates from 0 to 1 relative to the entire plot area
+  # Changing x from 0.02 to 0.08 moves it a bit to the right
+  plot.tag.position = c(0.045, 0.97), 
+  
+  plot.margin = margin(t = 4, r = 5, b = 6, l = 4) 
 )
 
 split_colors <- c(
@@ -40,11 +59,11 @@ split_colors <- c(
   "Other" = "grey80"
 )
 
-# ======================================================================
-# 2. Detailed Geospatial Maps (GB and MAB)
-# ======================================================================
 world <- map_data("world")
 
+# ======================================================================
+# 2. Regional Geospatial Maps (Panels A & B)
+# ======================================================================
 create_region_map <- function(target_region, title_text, tag_text, show_legend = TRUE) {
   plot_data <- dat_plot %>% filter(region == target_region)
   
@@ -52,11 +71,6 @@ create_region_map <- function(target_region, title_text, tag_text, show_legend =
     geom_polygon(
       data = world, aes(x = long, y = lat, group = group),
       fill = "grey85", color = "grey60", linewidth = 0.2
-    ) +
-    geom_path(
-      data = plot_data %>% arrange(transect_group, transect_position),
-      aes(x = longitude, y = latitude, group = transect_group),
-      color = "grey50", linewidth = 0.3, alpha = 0.5
     ) +
     geom_point(
       data = plot_data,
@@ -67,33 +81,74 @@ create_region_map <- function(target_region, title_text, tag_text, show_legend =
       xlim = range(plot_data$longitude, na.rm = TRUE) + c(-0.2, 0.2),
       ylim = range(plot_data$latitude, na.rm = TRUE) + c(-0.2, 0.2)
     ) +
-    scale_size_continuous(name = "Manual annotations\n(max = 15+)", range = c(0.4, 3.2)) +
+    scale_size_continuous(name = "Manual annotations\n(max = 15+)", range = c(0.6, 3.8)) +
     scale_color_manual(values = split_colors) +
     facet_wrap(~ year, nrow = 1) + 
-    labs(title = title_text, x = "Longitude", y = "Latitude", color = "Datasets", tag = tag_text) +
+    labs(title = title_text, x = "Longitude", y = "Latitude", color = "Dataset", tag = tag_text) +
     theme_minimal(base_size = 12) +
     theme(
-      strip.text = element_text(face = "bold", margin = margin(t=4, b=4)),
+      strip.text = element_text(face = "bold", margin = margin(t=4, b=4), size = 16),
       axis.text.x = element_text(angle = 45, hjust = 1),
-      # Pulls the legend tightly into the plot boundary to reduce right-side white space:
-      legend.margin = margin(l = 0, r = 0),
-      legend.box.margin = margin(0, 0, 0, -5)
+      legend.margin = margin(l = 10, r = 0),
+      legend.box.margin = margin(0, 0, 0, 0)
     ) +
     my_theme
   
   if(!show_legend) {
     p <- p + theme(legend.position = "none")
+  } else {
+    # Adjust 2: Significantly enlarge the legend text, keys, and symbols
+    p <- p + theme(
+      legend.title = element_text(size = 20, face = "plain"),
+      legend.text = element_text(size = 18),
+      legend.key.size = unit(0.9, "cm"),
+      legend.spacing.y = unit(0.4, "cm")
+    ) +
+      guides(
+        color = guide_legend(order = 1, override.aes = list(size = 8)),
+        size = guide_legend(order = 2)
+      )
   }
   
   return(p)
 }
 
-# Tag C for GB (Bottom), Tag B for MAB (Top)
-p_map_gb  <- create_region_map("Georges Bank", "Georges Bank", tag_text = "C", show_legend = FALSE)
-p_map_mab <- create_region_map("Mid-Atlantic Bight", "Mid-Atlantic Bight", tag_text = "B", show_legend = TRUE)
+p_map_mab <- create_region_map("Mid-Atlantic Bight", "Mid-Atlantic Bight", tag_text = "A", show_legend = TRUE)
+p_map_gb  <- create_region_map("Georges Bank", "Georges Bank", tag_text = "B", show_legend = FALSE)
 
 # ======================================================================
-# 3. High-Detail Bathymetric Overview Map
+# 3. Density Violin Plot (Panel C)
+# ======================================================================
+p_density <- ggplot(
+  dat_plot,
+  aes(x = split_stage, y = n_annotations, fill = split_stage)
+) +
+  geom_violin(alpha = 0.7, trim = TRUE) +
+  geom_boxplot(width = 0.12, outlier.alpha = 0.15) +
+  scale_y_continuous(
+    trans = "pseudo_log",
+    breaks = c(0, 1, 2, 5, 10, 25, 50, 100, 250)
+  ) +
+  scale_fill_manual(
+    values = c(
+      "Detection train" = "#4D4D4D",
+      "Calibration train"  = "#2C7FB8",
+      "Calibration test"   = "#D95F0E",
+      "Other"      = "grey80"
+    )
+  ) +
+  labs(
+    title = "Scallop density across datasets",
+    x = "",
+    y = "Annotations per image",
+    tag = "C"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "none") +
+  my_theme
+
+# ======================================================================
+# 4. High-Detail Bathymetric Overview Map (Panel D)
 # ======================================================================
 states <- map_data("state") 
 
@@ -124,10 +179,10 @@ p_overview <- ggplot() +
   geom_polygon(data = world, aes(x = long, y = lat, group = group), fill = NA, color = "grey40", linewidth = 0.4) + 
   geom_rect(data = gb_bounds, aes(xmin = xmin, xmax = xmax, ymin = ymin, ymax = ymax), color = "red", fill = NA, linewidth = 0.5) +
   geom_rect(data = mab_bounds, aes(xmin = xmin, xmax = xmax, ymin = ymin, ymax = ymax), color = "red", fill = NA, linewidth = 0.5) +
-  annotate("text", x = gb_bounds$xmin + 2.2, y = gb_bounds$ymax + 0.4, label = "GB", color = "red", size = 4, fontface = "bold") +
-  annotate("text", x = mab_bounds$xmin + 2.2, y = mab_bounds$ymin - 0.4, label = "MAB", color = "red", size = 4, fontface = "bold") +
+  annotate("text", x = gb_bounds$xmin + 0.5, y = gb_bounds$ymax + 0.4, label = "Georges Bank", color = "red", size = 6, fontface = "plain", hjust = 0) +
+  annotate("text", x = mab_bounds$xmin + 0.5, y = mab_bounds$ymin - 0.4, label = "Mid-Atlantic Bight", color = "red", size = 6, fontface = "plain", hjust = 0) +
   coord_quickmap(xlim = c(-78, -64), ylim = c(36, 44), expand = FALSE) +
-  labs(x = "", y = "", tag = "A") +
+  labs(x = "", y = "", tag = "D") +
   theme_minimal(base_size = 12) +
   ggtitle("Study Regions") +
   theme(
@@ -138,14 +193,17 @@ p_overview <- ggplot() +
   my_theme
 
 # ======================================================================
-# 4. Final Patchwork Assembly
+# 5. Final Patchwork Assembly and Output Save
 # ======================================================================
-# Increased the overview map ratio (from 2:4 to 1.2:1.8) to make it larger and reduce gap
-top_row <- p_overview + p_map_mab + plot_layout(widths = c(1.2, 1.8), guides = "collect")
+# Adjust 2: Pair Panel A with an empty spacer to pull it and its legend to the left
+row1 <- p_map_mab + plot_spacer() + plot_layout(widths = c(3.2, 0.25))
 
-map_assembly <- top_row / p_map_gb 
+bottom_row <- p_density + p_overview + plot_layout(widths = c(1.4, 1.6))
 
-print(map_assembly)
+# Adjust 3: Optimized row heights (0.5 for row 2 safely eliminates the GB title whitespace gap)
+combined_manuscript_plot <- row1 / p_map_gb / bottom_row + 
+  plot_layout(heights = c(1.5, 1, 1.9))
 
-save_cal(map_assembly, id = paste0("2226_spatial_strat"), format = "png", 
-         outdir = "../figures/diag3/", width = 17, height = 10)
+# Export file as requested
+ggsave(combined_manuscript_plot, filename = "../figures/ms_figures/2226_spatial_strat_final.pdf", 
+       width = 14, height = 15)
