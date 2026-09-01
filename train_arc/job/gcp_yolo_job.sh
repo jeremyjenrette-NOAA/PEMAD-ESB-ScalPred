@@ -19,14 +19,14 @@ export PYTORCH_ALLOC_CONF=expandable_segments:True
 export CUDA_VISIBLE_DEVICES=0
 
 # ─── 2. Parameter Configurations ──────────────────────────────────────────────
-YEAR=24
-LABEL=star
+YEAR=2426
+LABEL=crabdata
 MODEL=check/yolo12n.pt
 
 # FIX 1: Use $(pwd) to force an absolute path. 
 # This stops Ultralytics from dropping things inside 'runs/detect/'
 PROJECT_DIR="$(pwd)/output"
-YOLO_ROOT="star24/yolo"
+YOLO_ROOT="crabdata2426/yolo_broad"
 
 # Generate our unique timestamp
 JOB_ID="gcp_$(date +%Y%m%d_%H%M%S)"
@@ -68,7 +68,7 @@ python config/run_yolo.py \
     --data_root "${YOLO_ROOT}" \
     --model ${MODEL} \
     --label ${LABEL} \
-    --epochs 130 \
+    --epochs 120 \
     --imgsz 1024 \
     --batch 16 \
     --workers 0 \
@@ -96,12 +96,12 @@ write_val_image_csv "${YOLO_ROOT}" "$VAL_IMG_CSV"
 python config/eval_yolo_detections_hung_multi.py \
     --year ${YEAR} \
     --model_name ${MODEL_TAG} \
-    --run_dir ${RUN_DIR} \
+    --run_dir ${PROJECT_DIR} \
     --weights ${BEST_WEIGHTS} \
     --data_root "${YOLO_ROOT}" \
-    --out_csv ${RUN_DIR}/eval/autotest${YEAR}_${MODEL_TAG}.csv \
-    --gt_out_csv ${RUN_DIR}/eval/mantest${YEAR}_${MODEL_TAG}.csv \
-    --out_fn_csv ${RUN_DIR}/eval/fn${YEAR}_${MODEL_TAG}.csv \
+    --out_csv ${PROJECT_DIR}/eval/autotest.csv \
+    --gt_out_csv ${PROJECT_DIR}/eval/mantest.csv \
+    --out_fn_csv ${PROJECT_DIR}/eval/fn.csv \
     --imgsz 1024 \
     --conf 0.01 \
     --nms_iou 0.65 \
@@ -110,6 +110,23 @@ python config/eval_yolo_detections_hung_multi.py \
     --debug_n 10 \
     --device 0 \
     --batch 4 \
-    --spname asterias astropecten leptasterias  # Pass all classes space-separated
+    --spname jonah_crab rock_crab cancer_sp
+
+echo "=== Training Classifier ==="
+
+python config/train_classifier.py \
+    --crop_dir ${LABEL}${YEAR}/crops \
+    --taxonomy_json config/cancer_taxonomy.json \
+    --backbone convnext_tiny \
+    --epochs 30 \
+    --num_workers 0 \  # <-- Add this flag
+    --out_weights ${RUN_DIR}/weights/crab_tax.pt
+
+python scripts/eval_two_stage_predictions.py \
+    --autotest_csv ${RUN_DIR}/eval/autotest2426_yolo12n.csv \
+    --val_img_dir crab2426/yolo/images/val \
+    --stage2_weights ${RUN_DIR}/weights/crab_tax.pt \
+    --taxonomy_json config/cancer_taxonomy.json \
+    --out_csv ${RUN_DIR}/eval/autotest_two_stage_cascade.csv
 
 echo "=== Pipeline Completed Successfully ==="
