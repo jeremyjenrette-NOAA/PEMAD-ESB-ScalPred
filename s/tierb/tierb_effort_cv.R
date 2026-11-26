@@ -22,6 +22,8 @@
 #   EFFORT_CV_REPS=3       thinning draws per rate below 100%. Default 3.
 #   EFFORT_CV_VARIANT=full "full" (transferred forms) or "simple". Default full.
 #   EFFORT_CV_BOOT=500     bootstrap replicates for pooled intervals. Default 500.
+#   EFFORT_CV_RATES=1667,833,333,167,83   thinned rates; "none" = only all training folds.
+#   EFFORT_CV_DIR=../data/processed/tierb2026/effort_cv   output folder (use another to keep the main results).
 # Each finished fit is cached in OUT/cache/, so an interrupted run resumes.
 # About 160 fits; roughly 2 min per fit on one core.
 #
@@ -50,9 +52,13 @@ N_CORES <- as.integer(Sys.getenv("EFFORT_CV_CORES", "1"))
 VARIANT <- Sys.getenv("EFFORT_CV_VARIANT", "full")
 B_POOL  <- as.integer(Sys.getenv("EFFORT_CV_BOOT", "500"))
 SURVEY_STEP <- 50                                     # survey frames per annotated 2026 frame
-TARGET_RATES <- c(1667, 833, 333, 167, 83)            # 1 annotated frame per N survey frames (Fig. S5)
+# 1 annotated frame per N survey frames (Fig. S5). EFFORT_CV_RATES=none runs only "all training folds"
+# (the rate the survey estimates use), e.g. to refresh it after a data fix.
+RATES_ENV <- Sys.getenv("EFFORT_CV_RATES", "1667,833,333,167,83")
+TARGET_RATES <- if (RATES_ENV %in% c("", "none")) numeric(0) else as.numeric(strsplit(RATES_ENV, ",")[[1]])
 
-CV_DIR <- file.path(OUT_DIR, "effort_cv"); CACHE <- file.path(CV_DIR, "cache")
+CV_DIR <- Sys.getenv("EFFORT_CV_DIR", file.path(OUT_DIR, "effort_cv")); CACHE <- file.path(CV_DIR, "cache")
+FIG_TAG <- if (basename(CV_DIR) == "effort_cv") "" else paste0("_", basename(CV_DIR))   # keep the main figure
 dir.create(CACHE, recursive = TRUE, showWarnings = FALSE)
 regions <- c("GB", "MAB")
 S1_SIMPLE <- truedetect ~ s(conf, k = 5)
@@ -266,6 +272,6 @@ p <- ggplot(pd, aes(rate, value, colour = method)) +
   theme_bw(base_size = 9) +
   theme(legend.position = "bottom", strip.placement = "outside", panel.grid.minor = element_blank(),
         axis.text.x = element_text(angle = 30, hjust = 1))
-ggsave(file.path(FIG_DIR, "tierb2026_effort_cv.pdf"), p, width = 7, height = 5)
-ggsave(file.path(FIG_DIR, "tierb2026_effort_cv.png"), p, width = 7, height = 5, dpi = 300, bg = "white")
+ggsave(file.path(FIG_DIR, paste0("tierb2026_effort_cv", FIG_TAG, ".pdf")), p, width = 7, height = 5)
+ggsave(file.path(FIG_DIR, paste0("tierb2026_effort_cv", FIG_TAG, ".png")), p, width = 7, height = 5, dpi = 300, bg = "white")
 say("\nDone. Outputs in ", CV_DIR, " | figure ", file.path(FIG_DIR, "tierb2026_effort_cv.pdf"))

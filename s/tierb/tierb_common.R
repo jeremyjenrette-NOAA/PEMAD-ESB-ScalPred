@@ -110,6 +110,25 @@ meta26 <- allimg %>%
   select(image_id, latitude, longitude, altitude, bottom_depth, field_of_view_sq_meter,
          millimeter_per_pixel, ctd_temperature_celsius, fluorometer_backscatter_ntu,
          vehicle_roll_angle, vehicle_pitch_angle)
+# GPS glitches (tierb/fix_positions_2026.py, rule agreed 2026-11-25): a clear longitude sign
+# mistake that agrees with the track is reversed; any other implausible or missing position makes
+# the image unusable (latitude/longitude set to NA, so has_meta = FALSE and the image is left out).
+POS_FIX_CSV <- "../data/raw/allimg_2026_position_fixes.csv"
+apply_position_fixes <- function(df) {
+  if (!file.exists(POS_FIX_CSV)) {
+    say("!! ", POS_FIX_CSV, " not found: GPS glitches are NOT corrected (run tierb/fix_positions_2026.py)")
+    return(df %>% mutate(position_fix = NA_character_))
+  }
+  fx <- read.csv(POS_FIX_CSV, stringsAsFactors = FALSE, colClasses = c(image_id = "character"))
+  df %>%
+    left_join(fx %>% select(image_id, position_fix = action, lat_fix = latitude, lon_fix = longitude), by = "image_id") %>%
+    mutate(latitude  = if_else(is.na(position_fix), latitude,  lat_fix),
+           longitude = if_else(is.na(position_fix), longitude, lon_fix)) %>%
+    select(-lat_fix, -lon_fix)
+}
+meta26 <- apply_position_fixes(meta26)
+say("GPS fixes (annotated images): ", sum(meta26$position_fix %in% "flip_longitude_sign"), " longitude signs reversed; ",
+    sum(meta26$position_fix %in% "exclude"), " unusable positions (image left out)")
 say(sprintf("FOV (m^2) median %.2f [IQR %.2f-%.2f]; mm/px median %.3f",
             median(meta26$field_of_view_sq_meter, na.rm = TRUE),
             quantile(meta26$field_of_view_sq_meter, .25, na.rm = TRUE),
