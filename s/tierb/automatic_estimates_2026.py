@@ -50,6 +50,8 @@ REG_COL = {"GB": GB_COL, "MAB": MAB_COL}
 REG_NAME = {"GB": "Georges Bank", "MAB": "Mid-Atlantic Bight"}
 MAX_SH_MM, LF_BIN = 180, 5
 LAT_OK, LON_OK = (35.0, 45.0), (-77.0, -65.0)   # plausible survey positions
+FRAME_W, FRAME_H, EDGE_PX = 1936, 1216, 1       # left frame (px); edge box = within EDGE_PX of a frame edge
+EDGE_SET = "edge-corrected"                     # interior boxes weighted by 1 / P(box fits inside the frame)
 SIZE_CLASSES = [(0, 40), (40, 80), (80, 120), (120, 180)]
 
 
@@ -183,10 +185,19 @@ def main():
     reg_bio = im.groupby("region")["meat_weight_g"].sum()
     d = dp[dp["shell_height_mm"].between(0, MAX_SH_MM, inclusive="right")].copy()
     d["bin_mm"] = np.minimum((d["shell_height_mm"] // LF_BIN) * LF_BIN, MAX_SH_MM - LF_BIN).astype(int)
+    # Edge correction (minus sampling, Miles-Lantuejoul): boxes cut by a frame edge measure short, and large
+    # scallops touch an edge more often. Measure only interior boxes and weight each by 1 / the probability that
+    # a box of its size lies fully inside the frame: (W - w - 2e)(H - h - 2e) / (W H).
+    d["p_inside"] = (np.clip(FRAME_W - d["bw"].abs() - 2 * EDGE_PX, 0, None)
+                     * np.clip(FRAME_H - d["bh"].abs() - 2 * EDGE_PX, 0, None)) / (FRAME_W * FRAME_H)
+    interior = d[~d["edge"] & (d["p_inside"] > 0)].copy()
+    interior["wt"] = 1 / interior["p_inside"]
+    SETS = (("all detections", d.assign(wt=1.0)), (EDGE_SET, interior))
     rows = []
-    for set_name, dd in (("all detections", d), ("edge boxes removed", d[~d["edge"]])):
-        g = dd.assign(pw=dd["p_true_scallop"] * dd["meat_weight_g"]).groupby(["region", "bin_mm"]).agg(
-            n_weighted=("p_true_scallop", "sum"), pw=("pw", "sum"), n_f1=("above_f1_threshold", "sum"))
+    for set_name, dd in SETS:
+        g = dd.assign(pp=dd["p_true_scallop"] * dd["wt"], pw=dd["p_true_scallop"] * dd["wt"] * dd["meat_weight_g"],
+                      f1w=dd["above_f1_threshold"] * dd["wt"]).groupby(["region", "bin_mm"]).agg(
+            n_weighted=("pp", "sum"), pw=("pw", "sum"), n_f1=("f1w", "sum"))
         full = pd.MultiIndex.from_product([sorted(d["region"].unique()), range(0, MAX_SH_MM, LF_BIN)],
                                           names=["region", "bin_mm"])
         g = g.reindex(full, fill_value=0).reset_index()
@@ -200,9 +211,9 @@ def main():
                                              "abundance_corrected", "meat_weight_kg_corrected", "n_f1", "share_f1"]]
     lf.to_csv(out / "length_frequency_2026.csv", index=False, float_format="%.6g")
     sc = []
-    for set_name, dd in (("all detections", d), ("edge boxes removed", d[~d["edge"]])):
+    for set_name, dd in SETS:
         for r, x in dd.groupby("region"):
-            w = x["p_true_scallop"]
+            w = x["p_true_scallop"] * x["wt"]
             row = {"region": r, "edge_set": set_name, "weighted_n": w.sum(),
                    "mean_mm": np.average(x["shell_height_mm"], weights=w),
                    "median_mm": weighted_quantile(x["shell_height_mm"].to_numpy(), w.to_numpy(), 0.5)}
@@ -344,10 +355,11 @@ def main():
     # 4 length frequency
     f, axs = plt.subplots(2, 1, figsize=(6, 4.6), sharex=True)
     for ax, r in zip(axs, ["GB", "MAB"]):
-        for set_name, col, ls in (("all detections", TWO_STAGE, "-"), ("edge boxes removed", STAGE1_YOLO, "--")):
+        for set_name, col, ls, lab in (("all detections", STAGE1_YOLO, "--", "all detections (cut boxes included)"),
+                                       (EDGE_SET, TWO_STAGE, "-", "edge-corrected (interior boxes, inclusion-weighted)")):
             x = lf[(lf["region"] == r) & (lf["edge_set"] == set_name)]
             ax.step(x["bin_mm"] + LF_BIN / 2, x["abundance_corrected"], where="mid", color=col, ls=ls, lw=1.1,
-                    label=set_name)
+                    label=lab)
         ax.set_ylabel("Scallops (corrected)"); ax.set_title(REG_NAME[r], loc="left", fontsize=8.5)
     axs[0].legend(frameon=False, fontsize=7); axs[1].set_xlabel("Shell height (mm, 5 mm bins)")
     f.suptitle("Length frequency scaled to the corrected total (surveyed images only)", x=0.01, ha="left", fontsize=9)
@@ -512,7 +524,7 @@ def write_readme(out, arm, arms, im, exc, by_region, perf, by_scale, size_summar
     w("| Region | Detections used | Mean (mm) | Median (mm) | < 40 mm | 40–80 | 80–120 | 120–180 |")
     w("|---|---|---|---|---|---|---|---|")
     for r in ("GB", "MAB"):
-        for es in ("all detections", "edge boxes removed"):
+        for es in ("all detections", EDGE_SET):
             x = sz.loc[(r, es)]
             w(f"| {r} ({es}) | {fmt(x['weighted_n'])} | {x['mean_mm']:.1f} | {x['median_mm']:.1f} | {100*x['share_0_40mm']:.1f}% | "
               f"{100*x['share_40_80mm']:.1f}% | {100*x['share_80_120mm']:.1f}% | {100*x['share_120_180mm']:.1f}% |")
@@ -545,9 +557,14 @@ def write_readme(out, arm, arms, im, exc, by_region, perf, by_scale, size_summar
     w("- **Annotated images in this table** carry `manual_count` and `corrected_count_cv` (the held-out prediction). "
       "Use `corrected_count_cv` for image-level comparisons with manual counts; `corrected_count` on those images was "
       "fitted with them.")
-    w("- **Edge boxes.** About 10% of detections touch a frame edge (4% the stereo split, 6% the other borders), so "
-      "their boxes may be cut and their shell heights short. The length frequency is given with and without them; the "
-      "difference is small (see table).")
+    w("- **Edge correction of sizes.** About 10% of detections touch a frame edge (4% the stereo split, 6% the other "
+      "borders). Their boxes may be cut, so their shell heights are too short, and large scallops touch an edge more "
+      "often than small ones (a 100 mm scallop about 22% of the time, a 40 mm one about 9%). The `edge-corrected` "
+      "length frequency uses only boxes fully inside the frame, each weighted by 1 / the probability that a box of its "
+      "size fits inside the 1936 × 1216 px frame, (1936 − w − 2)(1216 − h − 2) / (1936 × 1216) (minus sampling, "
+      "Miles–Lantuéjoul). This removes both biases; it is the recommended length frequency. `all detections` is kept "
+      "for reference. Both are scaled to the same corrected total, so only the shape differs. Counts and meat weight "
+      "per image use all detections (edge boxes are real scallops; only their sizes are biased).")
     w("- **Image versions.** Some images exist in two processing versions; on images whose versions differ, the "
       "brighter W version produced ~16% more raw detections. W-only images are used where no V copy exists "
       "(mostly 23–28 May); `image_copy` and `other_copy_differs` let you check sensitivity.\n")
@@ -555,7 +572,7 @@ def write_readme(out, arm, arms, im, exc, by_region, perf, by_scale, size_summar
     files = [
         ("images_2026_corrected.csv.gz", "One row per survey image (included images only)."),
         ("detections_2026_measured.csv.gz", "One row per detection (confidence ≥ 0.1) on those images."),
-        ("length_frequency_2026.csv", "5 mm shell-height bins by region, with and without edge boxes."),
+        ("length_frequency_2026.csv", "5 mm shell-height bins by region: edge-corrected (recommended) and all detections."),
         ("size_summary_2026.csv", "Mean / median shell height and size-class shares by region."),
         ("summary_by_region_2026.csv, summary_by_day_2026.csv, summary_by_tow_2026.csv", "Totals and densities at each scale."),
         ("calibration_performance_cv.csv", "Held-out accuracy of each workflow (10-fold rotating holdout)."),
@@ -598,7 +615,8 @@ def write_readme(out, arm, arms, im, exc, by_region, perf, by_scale, size_summar
         ("detections", "meat_weight_g", "Meat weight from shell height (Hennen & Hart 2012 regional model); empty if > 180 mm"),
         ("detections", "box_*_px, x1_px…y2_px", "Box size and corners in the 1936 × 1216 left frame"),
         ("detections", "edge, edge_split, edge_border", "Box within 1 px of a frame edge; split = stereo split (right side), border = left/top/bottom"),
-        ("length frequency", "n_weighted, share", "Probability-weighted detections and share per bin"),
+        ("length frequency", "edge_set", "`edge-corrected`: interior boxes weighted by 1 / P(box fits in the frame) (recommended); `all detections`: every box, cut ones included"),
+        ("length frequency", "n_weighted, share", "Probability-weighted (and, edge-corrected, inclusion-weighted) detections and share per bin"),
         ("length frequency", "abundance_corrected", "share × the region's corrected total"),
         ("length frequency", "meat_weight_kg_corrected", "Meat weight in the bin, scaled to the region's total meat weight"),
         ("length frequency", "n_f1, share_f1", "Same for detections above the F1 threshold, unweighted"),
